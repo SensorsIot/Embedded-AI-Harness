@@ -242,6 +242,10 @@ class TestbenchDriver:
         body = {"username": username, "password": password} if username is not None else {}
         return self._api_post("/api/mqtt/start", body, timeout=15)
 
+    def mqtt_stall(self) -> dict:
+        """Silent broker (FR-042): port 1883 accepts TCP and never answers."""
+        return self._api_post("/api/mqtt/stall", {}, timeout=15)
+
     def mqtt_stop(self) -> None:
         self._api_post("/api/mqtt/stop", {}, timeout=10)
 

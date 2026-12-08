@@ -92,3 +92,72 @@ def test_fr041_reconnect_from_a_new_address_is_attributed_to_it():
 
 def test_fr041_topic_line_outside_a_subscribe_is_ignored():
     assert mc.parse_subscriptions(["1700000000: \tstray/topic (QoS 1)"]) == []
+
+
+# --- FR-042: silent broker -------------------------------------------------
+
+import socket
+import time
+
+
+@pytest.fixture
+def free_port(monkeypatch):
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    monkeypatch.setattr(mc, "MQTT_PORT", port)
+    monkeypatch.setattr(mc, "_port_owner", lambda: "")
+    monkeypatch.setattr(mc, "_kill_existing", lambda: None)
+    yield port
+    mc.stop()
+
+
+def _connect(port):
+    c = socket.create_connection(("127.0.0.1", port), timeout=2)
+    c.sendall(b"\x10\x0c\x00\x04MQTT\x04\x02\x00\x1e\x00\x00")   # MQTT CONNECT
+    return c
+
+
+def _wait(pred, timeout=2.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return pred()
+
+
+def test_fr042_stall_accepts_and_never_answers(free_port):
+    assert mc.stall() == {"port": free_port, "stall": True}
+    c = _connect(free_port)
+    c.settimeout(1.0)
+    with pytest.raises(socket.timeout):     # no CONNACK, no RST, no close
+        c.recv(1)
+    assert _wait(lambda: mc.status()["stall_connections"] == 1)
+    st = mc.status()
+    assert st["stall"] is True and st["running"] is False
+    c.close()
+
+
+def test_fr042_stop_closes_held_connections_and_frees_the_port(free_port):
+    mc.stall()
+    c = _connect(free_port)
+    assert _wait(lambda: mc.status()["stall_connections"] == 1)
+    mc.stop()
+    c.settimeout(2.0)
+    try:                                     # the held connection is closed: EOF, or
+        assert c.recv(1) == b""              # RST since the CONNECT was never read
+    except ConnectionResetError:
+        pass
+    assert mc.status()["stall"] is False
+    s = socket.socket()                      # and the port can be bound again
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("0.0.0.0", free_port))
+    s.close()
+
+
+def test_fr042_stall_twice_is_a_no_op(free_port):
+    mc.stall()
+    assert mc.stall() == {"port": free_port, "stall": True}
+    assert mc.status()["stall"] is True

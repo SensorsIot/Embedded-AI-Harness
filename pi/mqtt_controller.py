@@ -10,6 +10,7 @@ DUT's MQTT authentication can be tested (FR-029).
 import logging
 import os
 import re
+import socket
 import subprocess
 import threading
 import time
@@ -36,6 +37,9 @@ _lock = threading.Lock()
 _active = False
 _proc = None
 _auth_user = None   # username the running broker requires, or None when open
+_stall_sock = None  # FR-042: the silent listener, or None
+_stall_conns = []   # FR-042: accepted connections, held open and never answered
+_stall_accepted = 0
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +239,7 @@ def start(username=None, password=None):
         running = _active and _proc is not None and _proc.poll() is None
         if running and username is None and _auth_user is None:
             return {"port": MQTT_PORT, "auth": False}
+        _end_stall()                    # FR-042: a start ends the silent listener
         if running:
             # an auth broker is always restarted: the password may have changed
             _kill_proc(_proc)
@@ -283,11 +288,82 @@ def start(username=None, password=None):
         return {"port": MQTT_PORT, "auth": username is not None}
 
 
+def _end_stall():
+    """Close the silent listener and every connection it holds (caller holds _lock)."""
+    global _stall_sock, _stall_conns
+    sock, conns = _stall_sock, _stall_conns
+    _stall_sock, _stall_conns = None, []
+    for c in conns:
+        try:
+            c.close()
+        except OSError:
+            pass
+    if sock is not None:
+        try:
+            sock.shutdown(socket.SHUT_RDWR)   # wakes the blocked accept() on Linux
+        except OSError:
+            pass
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def _stall_accept_loop(sock):
+    global _stall_accepted
+    while True:
+        try:
+            conn, _ = sock.accept()
+        except OSError:
+            return                      # listener closed by _end_stall
+        with _lock:
+            if _stall_sock is not sock:
+                conn.close()
+                return
+            _stall_conns.append(conn)   # held, never read, never written
+            _stall_accepted += 1
+
+
+def stall():
+    """FR-042: a broker that accepts TCP and never answers.
+
+    Stops the test broker and listens on MQTT_PORT itself: every connection is
+    accepted and held open in silence (no CONNACK, no RST), so a DUT's CONNACK
+    wait must time out. Ended by stop() or start().
+    """
+    global _active, _proc, _auth_user, _stall_sock, _stall_accepted
+
+    with _lock:
+        if _stall_sock is not None:
+            return {"port": MQTT_PORT, "stall": True}
+        _kill_proc(_proc)
+        _proc = None
+        _active = False
+        _auth_user = None
+        _kill_existing()
+        owner = _port_owner()
+        if owner:
+            raise RuntimeError(
+                f"port {MQTT_PORT} is already in use by a broker this service did "
+                f"not start; stop it first. Listener: {owner}")
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        sock.bind(("0.0.0.0", MQTT_PORT))
+        sock.listen(16)
+        _stall_sock = sock
+        _stall_accepted = 0
+        threading.Thread(target=_stall_accept_loop, args=(sock,), daemon=True,
+                         name="mqtt-stall").start()
+        logger.info("MQTT silent broker listening on port %d", MQTT_PORT)
+        return {"port": MQTT_PORT, "stall": True}
+
+
 def stop():
-    """Stop the mosquitto broker."""
+    """Stop the mosquitto broker, or the silent listener (FR-042)."""
     global _active, _proc, _auth_user
 
     with _lock:
+        _end_stall()
         _kill_proc(_proc)
         _proc = None
         _active = False
@@ -308,6 +384,8 @@ def status():
             "running": running,
             "port": MQTT_PORT if running else None,
             "auth": running and _auth_user is not None,
+            "stall": _stall_sock is not None,          # FR-042
+            "stall_connections": _stall_accepted,      # accepted since the stall began
         }
 
 

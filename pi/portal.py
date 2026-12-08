@@ -2920,6 +2920,13 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "error": str(exc)}, 400)
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, 500)
+        elif path == "/api/mqtt/stall":
+            try:
+                res = mqtt_controller.stall()
+                log_activity("MQTT silent broker: port 1883 accepts and never answers", "ok")
+                self._send_json({"ok": True, **res})
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
         elif path == "/api/mqtt/stop":
             mqtt_controller.stop()
             self._send_json({"ok": True})

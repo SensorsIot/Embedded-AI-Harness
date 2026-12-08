@@ -1409,6 +1409,7 @@ serial-interface mode.
 | POST | /api/mqtt/start | Start the mosquitto test broker (FR-029) |
 | POST | /api/mqtt/stop | Stop the broker (FR-029) |
 | GET | /api/mqtt/subscriptions | Topic filters clients subscribed to (FR-041) |
+| POST | /api/mqtt/stall | Silent broker: accept TCP, never answer (FR-042) |
 | **Composite** | | |
 | GET | /api/log | Activity log (timestamped entries, filterable with `?since=`) |
 | POST | /api/enter-portal | Ensure device is connected to testbench AP — provision via captive portal if needed |
@@ -2216,8 +2217,9 @@ provisioned network path.
 |--------|----------|-------------|
 | GET | /api/mqtt/status | `{running, port, auth}` |
 | POST | /api/mqtt/start | Start the broker; returns `{port, auth}`. Body optional: `{username, password}` starts it password-only (`allow_anonymous false`, one account, hashed into a 0600 password file under the broker's work directory). An open start of a running open broker is a no-op; any other start restarts it, so retained messages are lost. Credentials must be 1–64 characters without line breaks, and the username without `:` — otherwise `400`. Fails with the listener named if port 1883 is held by a broker this service did not start |
-| POST | /api/mqtt/stop | Stop the broker |
+| POST | /api/mqtt/stop | Stop the broker, or end the silent broker (FR-042) |
 | GET | /api/mqtt/subscriptions | `{subscriptions: [{ts, client, address, topic, qos}]}` — FR-041. Query: `since` (Pi epoch seconds, default 0), `address` (client IP) |
+| POST | /api/mqtt/stall | Silent broker (FR-042): stop the broker and hold port 1883 open in silence; returns `{port, stall: true}` |
 
 The broker is a portal-managed subprocess and stops when the portal restarts.
 The password is handed to `mosquitto_passwd -b` on its command line while the
@@ -2236,6 +2238,19 @@ latest connect. `since` selects one test's records (the log is kept across
 broker restarts; only its last 8 MiB are read); `address` selects one DUT.
 Nothing else from the log is returned — in particular not the MQTT username
 that the connect line names.
+
+#### FR-042 — Silent broker
+
+A degraded link is not a stopped broker: a stopped broker answers a connect with
+RST at once, while a lossy link or a hung peer leaves the client waiting — and a
+client whose waits are not bounded, or whose task stalls while it waits, fails
+only there. `POST /api/mqtt/stall` stops the test broker and listens on port 1883
+itself: every TCP connection is accepted and held open, never read, never
+answered (no CONNACK, no RST), so a DUT's CONNECT times out on its own clock.
+`status` reports `stall: true` and `stall_connections`, the connections accepted
+since the stall began — one per DUT connection attempt. `stop` closes the
+listener and every held connection; `start` ends the stall and starts the broker.
+The port-ownership rule below applies to the stall as to a start.
 
 Start reclaims the port from a **previous test broker** left behind by a portal
 restart, matching only processes launched with this service's own config path.
@@ -3680,6 +3695,7 @@ Add `--run-dut` to include tests that require a WiFi device under test.
 | WT-2005 | Auth broker refuses anonymous and wrong password, accepts its account | MQTT Broker | No |
 | WT-2006 | Open start after an auth start reopens the broker | MQTT Broker | No |
 | WT-2007 | Subscriptions report each topic filter, QoS and client address | MQTT Broker | No |
+| WT-2008 | Silent broker accepts a connection and never answers; stop frees the port | MQTT Broker | No |
 | WT-2100 | Captive-portal provisioning of a WiFiManager DUT | Captive Portal | Yes |
 | WT-2101 | Provisioned DUT joins the testbench AP (appears as station) | Captive Portal | Yes |
 | WT-2102 | NAT-bridged AP: DUT reaches the LAN broker (192.168.0.x MQTT) | Captive Portal | Yes |
@@ -3755,6 +3771,7 @@ Add `--run-dut` to include tests that require a WiFi device under test.
 | 10.0 | 2026-08-03 | Claude | Documentation consolidated to two documents: this FSD (WHAT) and the User Manual (HOW). The separate user manual, WiFi HTTP manual, skill-testing guide, and the `pi/` and `mcp/` READMEs merged into `Harness-User-Manual.md`; root `README.md` reduced to a landing page. FSD sections regrouped by subsystem — FR-017–FR-021 out of "WiFi Service" into §5, BLE + MQTT into §6, the three GDB specs into §7, signal generator + SDR into §8, and the MCP interface promoted out of FR-006 into §9. FR numbers and clause text unchanged. |
 | 10.1 | 2026-11-18 | Claude | MQTT test broker (FR-029) gains optional password-only mode: `POST /api/mqtt/start {username, password}` refuses anonymous clients and accepts only that account; `status` reports `auth`. Lets a DUT's MQTT authentication be verified. Test cases WT-2005–2006; host tests for the config and credential rules. |
 | 10.2 | 2026-11-25 | Claude | Broker subscription record (FR-041): `GET /api/mqtt/subscriptions` returns the topic filters, QoS and address of each client SUBSCRIBE, parsed from the broker's own log, so a DUT's subscription set (no wildcard, no foreign topic) can be verified. Test case WT-2007; host tests for the parser. |
+| 10.3 | 2026-12-08 | Claude | Silent broker (FR-042): `POST /api/mqtt/stall` holds port 1883 open and never answers, so a DUT's behaviour on a hung or lossy broker link (CONNACK timeout, watchdog) can be reproduced on the bench; a stopped broker answers with RST and cannot. Test case WT-2008; host tests. |
 
 ---
 
