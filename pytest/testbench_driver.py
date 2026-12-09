@@ -236,15 +236,33 @@ class TestbenchDriver:
 
     # ── MQTT broker (FR-029) ──────────────────────────────────────────
 
-    def mqtt_start(self) -> dict:
-        """Start the testbench mosquitto test broker (open, all interfaces)."""
-        return self._api_post("/api/mqtt/start", {}, timeout=15)
+    def mqtt_start(self, username: str | None = None, password: str | None = None) -> dict:
+        """Start the testbench mosquitto test broker on all interfaces — open,
+        or password-only when `username`/`password` are given (FR-029)."""
+        body = {"username": username, "password": password} if username is not None else {}
+        return self._api_post("/api/mqtt/start", body, timeout=15)
+
+    def mqtt_stall(self) -> dict:
+        """Silent broker (FR-042): port 1883 accepts TCP and never answers."""
+        return self._api_post("/api/mqtt/stall", {}, timeout=15)
 
     def mqtt_stop(self) -> None:
         self._api_post("/api/mqtt/stop", {}, timeout=10)
 
     def mqtt_status(self) -> dict:
         return self._api_get("/api/mqtt/status")
+
+    def mqtt_subscriptions(self, since: float | None = None, address: str | None = None) -> list:
+        """Topic filters clients subscribed to on the test broker (FR-041):
+        `[{ts, client, address, topic, qos}]`, at or after `since` (Pi epoch
+        seconds), only from `address` when given."""
+        params = {}
+        if since is not None:
+            params["since"] = since
+        if address:
+            params["address"] = address
+        q = ("?" + "&".join(f"{k}={v}" for k, v in params.items())) if params else ""
+        return self._api_get(f"/api/mqtt/subscriptions{q}").get("subscriptions", [])
 
     # ── Untrusted HTTPS mirror (FR-038) ───────────────────────────────
 

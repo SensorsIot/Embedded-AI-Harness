@@ -2775,6 +2775,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self._send_json({"ok": True, **_sdr.get_log()})
         elif path == "/api/mqtt/status":
             self._send_json({"ok": True, **mqtt_controller.status()})
+        elif path == "/api/mqtt/subscriptions":
+            qs = parse_qs(parsed.query)
+            try:
+                since = float(qs.get("since", ["0"])[0])
+            except ValueError:
+                self._send_json({"ok": False, "error": "since must be epoch seconds"}, 400)
+                return
+            address = qs.get("address", [None])[0] or None
+            self._send_json({"ok": True, "subscriptions":
+                             mqtt_controller.subscriptions(since, address)})
         elif path == "/api/tls-mirror/status":
             self._send_json({"ok": True, **tls_mirror_controller.status()})
         elif path == "/api/udplog":
@@ -2901,8 +2911,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         elif path == "/api/sdr/stop":
             self._handle_sdr_stop()
         elif path == "/api/mqtt/start":
+            body = self._read_json() or {}
             try:
-                self._send_json({"ok": True, **mqtt_controller.start()})
+                res = mqtt_controller.start(body.get("username"), body.get("password"))
+                log_activity("MQTT broker started" + (" (password auth)" if res.get("auth") else ""), "ok")
+                self._send_json({"ok": True, **res})
+            except ValueError as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 400)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+        elif path == "/api/mqtt/stall":
+            try:
+                res = mqtt_controller.stall()
+                log_activity("MQTT silent broker: port 1883 accepts and never answers", "ok")
+                self._send_json({"ok": True, **res})
             except Exception as exc:
                 self._send_json({"ok": False, "error": str(exc)}, 500)
         elif path == "/api/mqtt/stop":
