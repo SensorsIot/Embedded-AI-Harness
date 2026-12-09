@@ -1,5 +1,8 @@
 """Host tier for FR-029 (MQTT test broker): the config the broker is started
 with, and the credentials it accepts. Pure logic only — no process, no file."""
+import socket
+import time
+
 import pytest
 
 import mqtt_controller as mc
@@ -95,9 +98,6 @@ def test_fr041_topic_line_outside_a_subscribe_is_ignored():
 
 
 # --- FR-042: silent broker -------------------------------------------------
-
-import socket
-import time
 
 
 @pytest.fixture
