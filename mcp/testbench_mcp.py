@@ -175,6 +175,10 @@ SPECS = [
               "refuses anonymous clients and accepts only that account (restarts a running broker).",
          props=p(username=S_STR, password=S_STR)),
     dict(name="mqtt_stop", method="POST", path="/api/mqtt/stop", desc="Stop the test broker."),
+    dict(name="mqtt_subscriptions", method="GET", path="/api/mqtt/subscriptions",
+         desc="Topic filters clients subscribed (FR-041): one record per filter, from the broker log.",
+         props=p(since=dict(**S_NUM, description="Pi epoch seconds"),
+                 address=dict(**S_STR, description="client IP"))),
     dict(name="mqtt_stall", method="POST", path="/api/mqtt/stall",
          desc="Silent broker (FR-042): stop the broker, hold port 1883 open and never answer. End with mqtt_stop."),
 
