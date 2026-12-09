@@ -30,6 +30,7 @@ import debug_controller
 import gpiod
 import mqtt_controller
 import netscan_controller
+import slot_devnodes
 import tls_mirror_controller
 import wifi_controller
 try:
@@ -1045,7 +1046,7 @@ def scan_existing_devices():
         else:
             slot = slots[slot_key]
 
-        slot["_devnodes"][slot_key] = devnode
+        slot_devnodes.adopt(slot["_devnodes"], slot_key, devnode)
         slot["present"] = True
         if not slot["devnode"]:
             slot["devnode"] = devnode  # first devnode becomes primary
@@ -3084,7 +3085,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
             _start_flap_recovery(slot)
 
         if action == "add":
-            slot["_devnodes"][slot_key] = devnode
+            stale = slot_devnodes.adopt(slot["_devnodes"], slot_key, devnode)
+            if stale:
+                print(f"[portal] hotplug: {label} dropped stale devnode entries "
+                      f"{stale}", flush=True)
             slot["present"] = True
             # Adopt the new node when the recorded one has gone. A native-USB
             # ESP32 re-enumerates on every reset and every flash, and the
@@ -3191,7 +3195,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
         elif action == "remove":
             # Remove this devnode from the slot's set
-            slot["_devnodes"].pop(slot_key, None)
+            new_served, rebind = slot_devnodes.release(
+                slot["_devnodes"], slot_key, slot["devnode"])
             # Only go absent if no devnodes remain
             if not slot["_devnodes"]:
                 slot["present"] = False
@@ -3201,9 +3206,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if not slot["flapping"]:
                     slot["state"] = STATE_ABSENT
             else:
-                # Other devnodes still active — update primary if needed
-                if slot["devnode"] == devnode:
-                    slot["devnode"] = next(iter(slot["_devnodes"].values()))
+                # Other devnodes still active. If the served one went, the
+                # proxy is bound to a node that no longer exists: serve the
+                # survivor, or the slot sits dead with a device in it.
+                slot["devnode"] = new_served
+                if rebind and (slot["running"] or slot["last_error"]):
+                    def _bg_rebind(s=slot, lk=lock):
+                        with lk:
+                            if s["running"] and s["pid"]:
+                                stop_proxy(s)
+                            if s["present"] and not s["flapping"]:
+                                if s["tcp_port"]:
+                                    s["url"] = f"rfc2217://{host_ip}:{s['tcp_port']}"
+                                start_proxy(s)
+                    print(f"[portal] hotplug: {label} serves {new_served} now",
+                          flush=True)
+                    threading.Thread(target=_bg_rebind, daemon=True).start()
             # Stop debug session if active (preserves _auto_debug_chip
             # so debug auto-restarts on next hotplug add after flash)
             _rm_label = slot.get("label")
