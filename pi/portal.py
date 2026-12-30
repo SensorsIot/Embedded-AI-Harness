@@ -1338,20 +1338,18 @@ def _read_serial_lines(ser, pattern: str | None, timeout: float) -> tuple[list[s
     """
     lines: list[str] = []
     deadline = time.monotonic() + timeout
-    buf = b""
+    buf = bytearray()
     while time.monotonic() < deadline:
         chunk = ser.read(512)
         if chunk:
-            buf += chunk
-            text = buf.decode("utf-8", errors="replace")
-            new_lines = text.split("\n")
+            buf.extend(chunk)
+            if b"\n" not in chunk:
+                continue
+            new_lines = buf.split(b"\n")
             # Last element may be incomplete — keep in buf
-            if not text.endswith("\n"):
-                buf = new_lines.pop().encode("utf-8", errors="replace")
-            else:
-                buf = b""
-            for line in new_lines:
-                stripped = line.strip()
+            buf = bytearray(new_lines.pop())
+            for raw_line in new_lines:
+                stripped = raw_line.decode("utf-8", errors="replace").strip()
                 if stripped:
                     lines.append(stripped)
                     if pattern and pattern in stripped:
